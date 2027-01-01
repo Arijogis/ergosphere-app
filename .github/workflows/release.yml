@@ -4,6 +4,7 @@ name: Desktop app
 on:
   push:
     branches: [main]
+    paths-ignore: ['*.md']
   workflow_dispatch:
     inputs:
       publish: { description: Put the files online if all four work, type: boolean, default: true }
