@@ -1,0 +1,67 @@
+# Packs the desktop app on each kind of computer, unpacks the finished zip there, and opens and uses it for real.
+# After a push it only tries. Started by hand with "publish", it also puts the four files online, but only if all four work.
+name: Desktop app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish: { description: Put the files online if all four work, type: boolean, default: true }
+permissions: { contents: read }
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pack: mac-arm64, on: macos-15, file: Ergosphere-mac-m-chip.zip }
+          - { pack: mac-x64, on: macos-15-intel, file: Ergosphere-mac-intel.zip }
+          - { pack: win-x64, on: windows-latest, file: Ergosphere-windows.zip }
+          - { pack: linux-x64, on: ubuntu-latest, file: Ergosphere-linux.zip }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    env: { FILE: "${{ matrix.file }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: mkdir kit && tar xzf kit.tar.gz -C kit
+      - run: npm install --no-audit --no-fund
+        working-directory: kit
+      - run: node desktop/build.mjs --pack ${{ matrix.pack }} && mv dist-desktop/Ergosphere-*.zip "$FILE"
+        working-directory: kit
+      - name: Unpack it, the way a visitor would
+        working-directory: kit
+        run: |
+          to="$RUNNER_TEMP/opened"; mkdir "$to"
+          case "$RUNNER_OS" in
+            macOS) ditto -x -k "$FILE" "$to"; codesign --verify --deep --strict "$to/Ergosphere.app"; app="$to/Ergosphere.app/Contents/MacOS/Ergosphere" ;;
+            Windows) powershell -Command "Expand-Archive '$FILE' '$to'"; app=$(cygpath -w "$(ls "$to"/*/Ergosphere.exe)") ;;
+            Linux) unzip -q "$FILE" -d "$to"; app=$(ls "$to"/*/Ergosphere) ;;
+          esac
+          echo "APP_TO_TRY=$app" >> "$GITHUB_ENV"
+      - name: Open it and use it
+        working-directory: kit
+        env: { LAB_APP: "${{ env.APP_TO_TRY }}", LAB_SLOW: 4, TMPDIR: "${{ runner.temp }}", TEMP: "${{ runner.temp }}", TMP: "${{ runner.temp }}" }
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node tests/e2e/desktop.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "pictures-${{ matrix.pack }}", path: "${{ runner.temp }}/lab-desktop-*.png", retention-days: 7, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v4
+        with: { name: "app-${{ matrix.pack }}", path: "kit/${{ matrix.file }}", retention-days: 2, compression-level: 0 }
+  publish:
+    needs: try
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: app-*, path: apps, merge-multiple: true }
+      - name: Make the release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          version=$(tar xzfO kit.tar.gz ./package.json | node -p 'JSON.parse(require("fs").readFileSync(0)).version')
+          { cat release.md; printf '\nFingerprints (SHA-256):\n\n```\n'; (cd apps && sha256sum *.zip); printf '```\n'; } > notes.md
+          gh release create "v$version" apps/*.zip --title "Ergosphere $version beta" --notes-file notes.md
