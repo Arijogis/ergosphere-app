@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: mkdir kit && tar xzf kit.tar.gz -C kit
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
         working-directory: kit
       - run: node desktop/build.mjs --pack ${{ matrix.pack }} && mv dist-desktop/Ergosphere-*.zip "$FILE"
         working-directory: kit
